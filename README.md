@@ -1,6 +1,6 @@
 # m0t client
 
-The code that runs on your computer when you use [m0t]({REPO}): the installers, the helpers and the updater. It is open source under the Apache License 2.0.
+The code that runs on your computer when you use [m0t](https://m0t.dev): the installers, the helpers and the updater. It is open source under the Apache License 2.0.
 
 Say it: m zero t.
 
@@ -49,13 +49,11 @@ Each time the updater checks, it reports to the service: the setup version, the 
 - Your choice, auto or ask, is yours. Auto is the default.
 - A release that the author marks as a security fix applies in both modes, with a note that says what was fixed.
 - Every release is listed in `RELEASES.md` in this repository, with its file hashes, before it rolls out.
-- The signing keys come in two levels: a root key that is never on the server signs the list of release keys, and a release key signs each release. A key can be replaced without anyone reinstalling. A manifest with a lower number than the one you hold, or past its end date, is refused.
+- Every release is signed, and the updater refuses a file whose hash does not match the signed list. Today one signing key signs every release. The updater also supports two levels of keys (a root key that is never on the server signs the list of release keys, and a release key signs each release), so a key can be replaced without anyone reinstalling; the move to two levels is being prepared, and this file will say when it is done.
 
 ## How to check the files on your computer
 
-Use `m0t status --verify`. It compares the helper files on your computer with `RELEASES.md`. [BUILT IN R2: INS-15]
-
-By hand: the files of the current release are in the `payload` folder inside the m0t folder, in a folder named by version (the file `payload/current` names it). Run `sha256sum` (Linux), `shasum -a 256` (macOS) or `Get-FileHash` (Windows) on each file and compare with the entry for that version in `RELEASES.md`. The list holds the hashes of the files as served, with the placeholders filled in. [BUILT IN R2: UPD-15, the list has its first entry]
+The files of the current release are in the `payload` folder inside the m0t folder, in a folder named by version (the file `payload/current` names it). Run `sha256sum` (Linux), `shasum -a 256` (macOS) or `Get-FileHash` (Windows) on each file and compare with the entry for that version in `RELEASES.md`. The list holds the hashes of the files as served, with the placeholders filled in. A command that does this check for you is planned.
 
 ## How to remove it
 
@@ -77,7 +75,7 @@ It removes the connections, the marked blocks and entries, the hooks, the launch
 
 Apache License 2.0. The full text is in [`LICENSE`](LICENSE). [`NOTICE`](NOTICE) names the product and the copyright holder.
 
-The installers, the helpers and the updater are published exactly as the service signs them, so that the hash of a file here is the hash on your computer. Each of these files carries two comment lines at the top: the copyright line and `SPDX-License-Identifier: Apache-2.0`. `LICENSE` and `NOTICE` cover every file in this repository.
+The installers, the helpers and the updater are published here with their placeholders, as described above. `RELEASES.md` holds the hashes of the files as served, which are the files on your computer. Each of these files carries two comment lines at the top: the copyright line and `SPDX-License-Identifier: Apache-2.0`. `LICENSE` and `NOTICE` cover every file in this repository.
 
 ## Security
 

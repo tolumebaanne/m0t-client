@@ -2,7 +2,7 @@
 
 ## Report a problem
 
-Write to {SECURITY_CONTACT}. Do not open a public issue.
+Write to security@m0t.dev. Do not open a public issue.
 
 Say what you found, how to see it, and what it could allow. I will tell you when it is fixed. I will credit you if you wish.
 
