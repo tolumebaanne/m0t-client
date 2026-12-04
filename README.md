@@ -35,7 +35,11 @@ It changes nothing else. `install.sh --print` prints the script without running 
 
 ## What the helpers do
 
-A helper reads a local index of rule titles and keywords, compares it with your words on your computer, and tells your agent which rules apply. It never reads rule text from the index. Nothing you type leaves your computer. If anything fails, the helper ends quietly and your tool works as before.
+A helper reads a local index of rule titles and keywords, compares it with your words on your computer, and tells your agent which rules apply. It never reads rule text from the index. Nothing you type leaves your computer.
+
+In Claude Code, the helper also looks at the end of each turn. It reads the session record on your computer to see whether a code file was changed and nothing was tested after it. If so, it asks the agent once to check its work. It keeps and sends nothing from the record.
+
+If anything fails, the helper ends quietly and your tool works as before.
 
 Each time the updater checks, it reports to the service: the setup version, the helper version, the result of the last update, which tools have helpers, and daily counts (prompts, prompts with rules added, rules added, summaries). It never sends prompt text or rule addresses.
 

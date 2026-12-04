@@ -5,6 +5,7 @@
 # Called by the launcher as:  hook.sh <tool> <event>   with the tool's JSON on standard input.
 #   tool:  claude | codex | gemini | windsurf | cursor | copilot
 #   event: prompt (a message was sent) | start (a session started or was summarized) | tool (after a tool use)
+#          stop (Claude Code is about to end its turn, CTX-13)
 # It reads the local index (addresses, titles and keywords; never rule text) and adds the verses that
 # apply. Nothing the user types leaves this computer. It never fails the tool: every error exits 0.
 # Self-test:  hook.sh selftest
@@ -18,6 +19,7 @@ LC_ALL=C; export LC_ALL
 RELOAD="This session was summarized. Call the $P kernel tool again now, then reload the chapters it names for the current work."
 FEEDBACK="Before the first task, ask the user this one question and record the answer with the feedback tool."
 ACTIVE="$P is active for this user. Call the $P kernel tool before any project work, and follow it."
+UNCHECKED="Code changed in this turn, and no test ran after the last change. Check each part that the change touches: run the tests, or show other evidence that it works. If the work is not finished, or there is nothing to check, say so in one line."
 INTRO="These $P verses apply. Read them with the $P verse tool before acting:"
 
 # --- matching: one awk program, the same rules as the service's reference matcher ---
@@ -126,6 +128,27 @@ END {
   nm = tolower(jstr(json, "tool_name")); if (nm == "") nm = tolower(jstr(json, "toolName")); if (nm == "") nm = tolower(jstr(json, "name"))
   if (index(nm, "verse")) print "READ"
 }'
+# CTX-13: the session record of this computer, read line by line. Prints UNCHECKED when a code file was changed in this
+# turn and nothing was run or opened after it that can show that the change works. Nothing from the record is kept.
+stop_awk="$awk_jstr"'
+index($0, "\"type\":\"user\"") && !index($0, "\"tool_result\"") && !index($0, "\"isMeta\":true") { dirty = 0; next }
+!index($0, "\"type\":\"tool_use\"") { next }
+/"name":"(Edit|MultiEdit|Write|NotebookEdit)"/ {
+  f = jstr($0, "file_path"); if (f == "") f = jstr($0, "notebook_path")
+  if (tolower(f) ~ /\.(ts|tsx|js|jsx|mjs|cjs|py|ipynb|rb|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|php|vue|svelte|astro|html|css|scss|sql|sh|ps1|dart|ex|exs|lua|r|scala)$/) dirty = 1
+  next
+}
+/"name":"[^"]*([Bb]rowser|[Pp]review|[Ss]creenshot|[Pp]laywright|[Cc]hrome)[^"]*"/ { dirty = 0; next }
+/"name":"(Bash|PowerShell)"/ && dirty {
+  t = $0; gsub(/\\n/, " ; ", t); c = tolower(jstr(t, "command")); gsub(/&&|\|\||;|\|/, "\n", c)
+  ns = split(c, seg, "\n")
+  for (i = 1; i <= ns; i++) {
+    g = seg[i]; sub(/^[ \t(]+/, "", g)
+    if (g ~ /^(cat|sed|awk|ls|grep|rg|head|tail|less|echo|printf|git|cp|mv|rm|find|wc|cd|mkdir|touch|chmod|diff|export|get-content|select-string)( |$)/) continue
+    if (g ~ /^(curl|wget|invoke-webrequest|invoke-restmethod) / || g ~ /(^|[^a-z])(tests?|check|e2e|verify|specs?|pytest|vitest|jest|mocha|rspec|phpunit|playwright|cypress|ctest|nox|tox)([^a-z]|$)/) { dirty = 0; break }
+  }
+}
+END { if (dirty) print "UNCHECKED" }'
 # A working folder as a salted hash, for counting distinct projects. It stays on this computer.
 hash_awk='
 BEGIN { for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i }
@@ -263,6 +286,12 @@ case "$EVENT" in
       qproject "$cwd"
     fi
     emit "$MSG" ;;
+  stop) # CTX-13: at most once in a turn, and never while background work is running
+    grep -Eq '"stop_hook_active"[ ]*:[ ]*true|"background_tasks"[ ]*:[ ]*\[[ ]*\{' "$IN" && exit 0
+    tp="$(awk "$awk_jstr"'{ j = j $0 "\n" } END { print jstr(j, "transcript_path") }' "$IN" 2>/dev/null)"
+    [ -f "$tp" ] || exit 0
+    [ "$(tail -c 3000000 "$tp" 2>/dev/null | awk "$stop_awk" 2>/dev/null)" = UNCHECKED ] || exit 0
+    printf '{"decision":"block","reason":"%s"}\n' "$UNCHECKED" ;;
   tool) # Cursor and Copilot: at most once every 5 minutes, and only when the best match changes
     if qon; then
       set --; for w in $(awk -v cmds="$TEST_COMMANDS" "$awk_jstr $tool_awk" "$IN" 2>/dev/null); do

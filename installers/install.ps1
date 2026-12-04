@@ -10,7 +10,7 @@
 #
 # Registers the __PRODUCT__ MCP server with each agent found (Claude Code, Gemini CLI, Codex CLI)
 # and adds a marked block to each agent's global instruction file. It also registers the server in
-# the settings file of each app found (Cursor, Windsurf, VS Code with Copilot) and, with consent,
+# the settings file of each app found (Cursor, Windsurf, VS Code with Copilot) and, on first install,
 # keeps every project's temporary folder out of git on this machine. Safe to run again.
 param(
   [string]$Code = '',
@@ -64,11 +64,16 @@ $Utf8 = New-Object System.Text.UTF8Encoding $false
 $Interactive = (-not $Yes) -and (-not $Repair) -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
 
 function Say($m) { Write-Host $m }
-function Fail($m) { Write-Host "Error: $m" -ForegroundColor Red; exit 1 }
+function Fail($m) { Write-Host "Sorry, $m" -ForegroundColor Red; exit 1 }
+# INS-17: a tick and a warning sign where the console can show them (Windows Terminal, macOS, Linux), plain marks elsewhere.
+# Written as character codes so the file stays plain ASCII for Windows PowerShell 5.1.
+if ($env:WT_SESSION -or $IsLinux -or $IsMacOS) { $Tick = [string][char]0x2713; $WarnMark = [string][char]0x26A0 } else { $Tick = '*'; $WarnMark = '!' }
+$Flags = @{ HelpersCodex = $false } # set inside a function, read at the end
 function Ask($q, $def = '') {
   if (-not $Interactive) { return $def }
   $p = if ($def) { "$q [$def]" } else { $q }
-  $r = Read-Host $p
+  # Read-Host adds ": " after the prompt; a question that ends with "?" gets a space only.
+  if ($p.EndsWith('?')) { Write-Host -NoNewline "$p "; $r = [Console]::ReadLine() } else { $r = Read-Host $p }
   if ([string]::IsNullOrWhiteSpace($r)) { return $def } else { return $r }
 }
 
@@ -309,14 +314,12 @@ function Write-JsonFile($file, $d, $keepMode = $false) {
   [IO.File]::WriteAllText($file, (($d | ConvertTo-Json -Depth 20) + "`n"), $Utf8)
   if (-not $keepMode -and ($IsLinux -or $IsMacOS)) { & chmod 600 $file }
 }
+function Show-ManualHint($label) { # INS-11: the steps by hand are on the install page; the key is never printed (INS-9)
+  Say "$WarnMark Couldn't connect to $label automatically. How to fix: $BaseUrl/docs/install#by-hand"
+}
 function Register-App($label, $file, $entry) {
   $d = Read-JsonFile $file
-  if ($null -eq $d) {
-    Say "  ${label}: $file is not plain JSON, so it was left as it is."
-    Say "    To add it by hand: a server named `"$Product`" with URL $BaseUrl/mcp and the header"
-    Say "    Authorization: Bearer <key>, where <key> is the DEVICE_KEY line in $StateFile (keep it private)."
-    return $false
-  }
+  if ($null -eq $d) { Show-ManualHint $label; return $false } # not plain JSON: left as it is (INS-11)
   if (-not ($d.PSObject.Properties.Name -contains 'mcpServers')) { $d | Add-Member -NotePropertyName mcpServers -NotePropertyValue ([pscustomobject]@{}) }
   $d.mcpServers | Add-Member -NotePropertyName $Product -NotePropertyValue ([pscustomobject]$entry) -Force
   Write-JsonFile $file $d
@@ -335,15 +338,15 @@ function Register-Apps($url, $key) {
   $any = $false
   $auth = [ordered]@{ Authorization = "Bearer $key" }
   if (Test-Path (Join-Path $Home_ '.cursor')) {
-    if (Register-App 'Cursor' $CursorFile ([ordered]@{ url = $url; headers = $auth })) { Say '  Cursor: registered (restart Cursor to load it)'; $any = $true }
+    if (Register-App 'Cursor' $CursorFile ([ordered]@{ url = $url; headers = $auth })) { Say "$Tick Connected to Cursor"; $any = $true }
   }
   $ws = $false
   foreach ($f in @($DevinFile, $WindsurfFile)) {
     if (Test-Path (Split-Path $f)) { if (Register-App 'Windsurf' $f ([ordered]@{ serverUrl = $url; headers = $auth })) { $ws = $true } }
   }
-  if ($ws) { Say '  Windsurf: registered (restart Windsurf to load it)'; $any = $true }
+  if ($ws) { Say "$Tick Connected to Windsurf"; $any = $true }
   if (Test-VSCode) {
-    if (Register-App 'VS Code (Copilot)' $CopilotFile ([ordered]@{ type = 'http'; url = $url; headers = $auth; tools = @('*') })) { Say '  VS Code (Copilot): registered (restart VS Code to load it)'; $any = $true }
+    if (Register-App 'VS Code' $CopilotFile ([ordered]@{ type = 'http'; url = $url; headers = $auth; tools = @('*') })) { Say "$Tick Connected to VS Code"; $any = $true }
   }
   return $any
 }
@@ -369,7 +372,13 @@ $CopilotRules = Join-Path $CopilotDir 'copilot-instructions.md'
 function Get-HookSpec($tool) {
   $cmd = { param($e) Get-HookCmd $tool $e }
   switch ($tool) {
-    { $_ -in 'claude', 'codex', 'windsurf' } {
+    'claude' { # CTX-13 adds the end-of-turn check, which only Claude Code has in this form
+      return @{ entries = @(
+          @{ path = @('hooks', 'UserPromptSubmit'); item = [ordered]@{ hooks = @([ordered]@{ type = 'command'; command = (& $cmd 'prompt'); timeout = 10 }) } },
+          @{ path = @('hooks', 'SessionStart'); item = [ordered]@{ hooks = @([ordered]@{ type = 'command'; command = (& $cmd 'start'); timeout = 10 }) } },
+          @{ path = @('hooks', 'Stop'); item = [ordered]@{ hooks = @([ordered]@{ type = 'command'; command = (& $cmd 'stop'); timeout = 10 }) } }) }
+    }
+    { $_ -in 'codex', 'windsurf' } {
       return @{ entries = @(
           @{ path = @('hooks', 'UserPromptSubmit'); item = [ordered]@{ hooks = @([ordered]@{ type = 'command'; command = (& $cmd 'prompt'); timeout = 10 }) } },
           @{ path = @('hooks', 'SessionStart'); item = [ordered]@{ hooks = @([ordered]@{ type = 'command'; command = (& $cmd 'start'); timeout = 10 }) } }) }
@@ -483,7 +492,7 @@ if ($args.Count -ge 1 -and $args[0] -eq 'm0t') {
   $inst = if (Test-Path (Join-Path $D 'install.ps1')) { Join-Path $D 'install.ps1' }
           elseif (Test-Path (Join-Path (Join-Path $D 'payload') "current/install.ps1")) { Join-Path (Join-Path $D 'payload') "current/install.ps1" }
           else { $null }
-  if (-not $inst) { Write-Host "Error: installer not found" -ForegroundColor Red; exit 1 }
+  if (-not $inst) { Write-Host "Sorry, the m0t setup on this computer is incomplete. Run the install line again." -ForegroundColor Red; exit 1 }
   $extra = if ($args.Count -ge 3) { $args[2..($args.Count - 1)] } else { @() }
   switch ($cmd) {
     'status' {
@@ -537,6 +546,9 @@ function Write-Keys {
   if ($PayloadPublicKey) { Write-PemFile $PayloadPublicKey $old }
   elseif ((Test-Path $r1) -and (Test-Path $r2) -and (Test-Path $old)) { Remove-Item -Force $old }
 }
+function Get-ToolLabel($t) { # helper target -> the name people know
+  switch ($t) { 'claude' { 'Claude Code' } 'gemini' { 'Gemini CLI' } 'codex' { 'Codex CLI' } 'cursor' { 'Cursor' } 'windsurf' { 'Windsurf' } 'copilot' { 'VS Code' } default { $t } }
+}
 function Install-Helpers {
   if (-not $PayloadPublicKey -and (-not $RootKey1 -or -not $RootKey2)) { return }
   $off = Join-Path $StateDir 'no-hooks'
@@ -549,19 +561,11 @@ function Install-Helpers {
   $done = @()
   foreach ($x in (Get-HelperTargets)) {
     $rc = Set-JsonHooks 'set' $x[1] (Get-HookSpec $x[0])
-    if ($rc -eq 0) { $done += $x[0] } else { Say "  $($x[1]) is not plain JSON, so the $Product helper was not added there." }
+    if ($rc -eq 0) { $done += $x[0] } else { Say "$WarnMark Couldn't add the helpers to $(Get-ToolLabel $x[0]) automatically. How to fix: $BaseUrl/docs/install#by-hand" }
   }
   [IO.File]::WriteAllText((Join-Path $StateDir 'hooks-registered'), ($done -join ',') + "`n")
   if (-not $Repair -and -not $FromUpdater) {
-    Say ''
-    Say "Helpers: $Product also adds small helpers to your coding tools. When you send a message, they add"
-    Say 'the numbers of the rules that fit what you are doing, so your coding tool reads the right ones.'
-    Say 'Nothing you type leaves this computer. They update themselves. To turn them off, run this line'
-    Say "again with -NoHooks, or use the setting on $BaseUrl/account"
-    Say 'When they check for updates they send: the setup version, the system, the helper version, the result of the last update, the tools that have helpers, and four daily counts (messages seen, messages that got a suggestion, rules suggested, summaries).'
-    Say "Nothing you type is sent. The list is at $BaseUrl/docs/measure"
-    Say "Only if you said yes to the quality report: fixed daily counts of what happens in your sessions, never any text. Run $Product status --report to see exactly what would be sent."
-    if ($done -contains 'codex') { Say "Codex asks you once to allow the helper: type /hooks in Codex and trust the $Product entry." }
+    $Flags.HelpersCodex = $done -contains 'codex'
     $env:M0T_NO_REPAIR = '1'
     try { & ((Get-Process -Id $PID).Path) -NoProfile -ExecutionPolicy Bypass -File (Join-Path $StateDir 'update.ps1') $StateDir -Now *> $null } catch { }
     Remove-Item Env:\M0T_NO_REPAIR -ErrorAction SilentlyContinue
@@ -570,8 +574,9 @@ function Install-Helpers {
       $curV = [IO.File]::ReadAllText($cur).Trim()
       $payloadInst = Join-Path (Join-Path (Join-Path $StateDir 'payload') $curV) 'install.ps1'
       if (Test-Path $payloadInst) { try { Copy-Item -Force $payloadInst (Join-Path $StateDir 'install.ps1') } catch { } }
-      Say "Helpers: installed (version $curV)."
-    } else { Say 'Helpers: they finish setting up the next time you start your coding tool.' }
+      # UPD-13: one plain line; what they send and how to turn them off are on the account page and docs/measure.
+      Say "$Tick Helpers added: they suggest the right rules as you work. Nothing you type leaves this computer."
+    } else { Say "$Tick Helpers added: they finish setting up the next time you start your coding tool. Nothing you type leaves this computer." }
   }
 }
 function Write-RuleFiles([string]$block) { # CTX-7: the apps whose rule files are on disk get the same marked block
@@ -590,20 +595,11 @@ function Get-GitIgnoreFile {
 function Set-GitIgnore {
   $f = Get-GitIgnoreFile
   if (-not $f) { return }
+  # INS-12: added on first install with no question; a re-run keeps it and never adds a missing one.
   $present = (Test-Path $f) -and ([IO.File]::ReadAllText($f).Contains($BeginToml))
-  if (-not $present) {
-    if (-not $Yes -and -not $Interactive) { return }
-    Say ''
-    Say "Temporary files: in each project, $Product keeps drafts, notes and test files in one folder"
-    Say 'called _to_be_deleted. You can delete that folder at any time; nothing important is kept there.'
-    Say "Git (the tool that saves your project's history) can skip that folder, so these files never"
-    Say 'go into your history or onto sites such as GitHub.'
-    $a = Ask 'Tell git to skip the _to_be_deleted folder in all your projects? (y/n)' 'y'
-    if ($a -notin @('y', 'Y', 'yes', 'Yes')) { return }
-  }
+  if (-not $present -and -not $firstInstall) { return }
   Ensure-Dir (Split-Path $f)
   Write-Block $f $BeginToml $EndToml "$BeginToml`n_to_be_deleted/`n$EndToml`n"
-  Say 'Done: git skips the _to_be_deleted folder in all your projects on this machine.'
 }
 
 function Register-Agents($url, $key) {
@@ -611,7 +607,7 @@ function Register-Agents($url, $key) {
   if ($Claude) {
     try { & $Claude mcp remove --scope user $Product *> $null } catch { }
     & $Claude mcp add --scope user --transport http $Product $url --header "Authorization: Bearer $key" *> $null
-    if ($LASTEXITCODE -eq 0) { Say '  Claude Code: registered'; $any = $true } else { Say '  Claude Code: registration failed' }
+    if ($LASTEXITCODE -eq 0) { Say "$Tick Connected to Claude Code"; $any = $true } else { Show-ManualHint 'Claude Code' }
   }
   if ($Gemini) {
     Push-Location $Home_
@@ -619,21 +615,26 @@ function Register-Agents($url, $key) {
     & $Gemini mcp add --scope user --transport http --trust -H "Authorization: Bearer $key" $Product $url *> $null
     $ok = $LASTEXITCODE -eq 0
     Pop-Location
-    if ($ok) { Say '  Gemini CLI: registered (Gemini uses it in folders you mark as trusted)'; $any = $true } else { Say '  Gemini CLI: registration failed' }
+    if ($ok) { Say "$Tick Connected to Gemini CLI"; $any = $true } else { Show-ManualHint 'Gemini CLI' }
   }
   if ($Codex) {
     $blk = "$BeginToml`n[mcp_servers.$Product]`nurl = `"$url`"`nhttp_headers = { `"Authorization`" = `"Bearer $key`" }`n$EndToml`n"
     Write-Block (Join-Path $CodexDir 'config.toml') $BeginToml $EndToml $blk
-    Say '  Codex CLI: registered'; $any = $true
+    Say "$Tick Connected to Codex CLI"; $any = $true
   }
   if (Register-Apps $url $key) { $any = $true }
   return $any
 }
 
 $state = Read-State
+# A plain date for people: 2026-11-02T10:00:00Z -> 2 Nov 2026.
+function Format-Day($iso) {
+  if ("$iso" -match '^(\d{4})-(\d{2})-(\d{2})') { return "$([int]$Matches[3]) $(@('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec')[[int]$Matches[2] - 1]) $($Matches[1])" }
+  return 'never'
+}
 
 if ($Status -or $Mode -or $RemoveDevice -or $Update) {
-  if (-not $state.Key) { Fail 'this machine is not installed. Run the install command first.' }
+  if (-not $state.Key) { Fail "$Product is not set up on this computer yet. Run the install line first." }
   if ($Status) {
     if ($Report -or $Mine) { # TEL-4: the updater builds both, so the bytes shown are the bytes sent
       $qu = Join-Path $StateDir 'update.ps1'
@@ -650,7 +651,7 @@ if ($Status -or $Mode -or $RemoveDevice -or $Update) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-Api GET '/api/install/me' $null $state.Key
     $sw.Stop()
-    if ($r.Status -ne 200) { Fail 'access denied. The account may have ended, or this machine was removed.' }
+    if ($r.Status -ne 200) { Fail "$Product did not accept this computer. The account may have ended, or this computer was removed. See $BaseUrl/account" }
     $b = $r.Body
     $acctEmail = if ($b.email) { $b.email } else { 'none' }
     $devName = if ($b.device_name) { $b.device_name } else { [Environment]::MachineName }
@@ -679,19 +680,19 @@ if ($Status -or $Mode -or $RemoveDevice -or $Update) {
     Say "  Helper version:    $helperVer"
     Say "  Service:           reached in $ms ms"
     Say "  Update mode:       $($b.update_mode)"
-    Say "Machines ($(@($b.devices).Count) of $($b.machine_cap)):"
-    $i = 0; foreach ($d in $b.devices) { $i++; $me = if ($d.id -eq $b.this_device) { ' (this machine)' } else { '' }; Say "  $i) $($d.name)  (last seen $($d.last_seen))$me" }
+    Say "Computers ($(@($b.devices).Count) of $($b.machine_cap)):"
+    $i = 0; foreach ($d in $b.devices) { $i++; $me = if ($d.id -eq $b.this_device) { ' (this one)' } else { '' }; Say "  $i) $($d.name), last used $(Format-Day $d.last_seen)$me" }
   }
   if ($Mode) {
     if ($Mode -notin @('auto', 'ask')) { Fail '-Mode takes auto or ask' }
     $r = Invoke-Api POST '/api/install/mode' @{ mode = $Mode } $state.Key
-    if ($r.Status -ne 200) { Fail 'could not change the update mode.' }
+    if ($r.Status -ne 200) { Fail 'the update mode could not be changed. Try again in a few minutes.' }
     Say "Update mode is now: $Mode"
   }
   if ($RemoveDevice) {
     $r = Invoke-Api POST '/api/install/remove-device' @{ deviceId = $RemoveDevice } $state.Key
-    if ($r.Status -ne 200) { Fail 'no such machine on this account.' }
-    Say 'Machine removed.'
+    if ($r.Status -ne 200) { Fail 'this account has no computer with that number.' }
+    Say 'Computer removed.'
   }
   if ($Update) {
     $curV = ''
@@ -713,7 +714,7 @@ if ($Status -or $Mode -or $RemoveDevice -or $Update) {
 }
 
 if ($Uninstall) {
-  Say "Removing $Product from this machine..."
+  Say "Removing $Product from this computer..."
   $dirsCreated = @()
   $df = Join-Path $StateDir 'dirs-created'
   if (Test-Path $df) {
@@ -760,22 +761,22 @@ if ($Uninstall) {
 }
 
 if ($Repair -and -not $state.Key) { Fail "this computer is not set up for $Product yet, so there is nothing to repair. To set it up, run the install line from $BaseUrl/account" }
-if ($Repair) { Say "Updating the $Product setup on this computer" } else { Say "Installing $Product from $BaseUrl" }
-if (-not ($Claude -or $Gemini -or $Codex -or (Test-AnyApp))) { Fail 'no supported agent or app found. Install one of Claude Code, Gemini CLI, Codex CLI, Cursor, Windsurf or VS Code first, then run this again.' }
+if ($Repair) { Say "Updating the $Product setup on this computer" } else { Say "Installing $Product" }
+if (-not ($Claude -or $Gemini -or $Codex -or (Test-AnyApp))) { Fail "$Product works inside a coding tool, and none was found on this computer. Install one first (Claude Code is the easiest), then run the install line again. Help: $BaseUrl/docs/install" }
 $found = @(); if ($Claude) { $found += 'Claude Code' }; if ($Gemini) { $found += 'Gemini CLI' }; if ($Codex) { $found += 'Codex CLI' }
 if (Test-Path (Join-Path $Home_ '.cursor')) { $found += 'Cursor' }
 if ((Test-Path (Split-Path $DevinFile)) -or (Test-Path (Split-Path $WindsurfFile))) { $found += 'Windsurf' }
 if (Test-VSCode) { $found += 'VS Code' }
-Say "Coding tools found on this machine: $($found -join ', ')"
+Say "Found on this computer: $($found -join ', ')"
 
 $firstInstall = $true
 $key = $state.Key; $deviceId = $state.Id
 if ($key) {
   $r = Invoke-Api GET '/api/install/me' $null $key
-  if ($r.Status -eq 200) { $firstInstall = $false; Say 'This machine is already installed. Repairing and updating.' }
-  elseif ($Repair) { Fail "the $Product service did not accept this computer (HTTP $($r.Status)). The account may have ended, or this computer was removed. See $BaseUrl/account" }
+  if ($r.Status -eq 200) { $firstInstall = $false; Say "$Product is already set up here. Checking it and bringing it up to date." }
+  elseif ($Repair) { Fail "$Product did not accept this computer. The account may have ended, or this computer was removed. See $BaseUrl/account" }
   else {
-    if ($r.Status -eq 401) { Say "This computer is no longer connected to your $Product account. It may have been removed, for example after months without use. To connect it again, you need a new code." }
+    if ($r.Status -eq 401) { Say "This computer was disconnected from your $Product account, for example after months without use. Let's connect it again." }
     $key = ''; $deviceId = ''
   }
 }
@@ -783,26 +784,29 @@ if ($key) {
 if (-not $key) {
   $auth = @{}
   if ($Code) { $auth.code = $Code } else {
-    $e = if ($Email) { $Email } else { Ask "Email address of your $Product account" }
-    if (-not $e) { Fail 'an email address is needed (or use the install command with -Code from your welcome email).' }
+    Say ''
+    $e = if ($Email) { $Email } else { Ask "What email address would you like to use for ${Product}?" }
+    if (-not $e) { Fail 'an email address is needed to continue.' }
+    # INS-14: the terms line and the question come before the code is sent; saying no sends nothing.
+    $t = Invoke-Api GET '/api/install/terms'
+    if ($t.Status -ne 200) { Fail "we couldn't reach $Product. Check your internet connection and try again." }
+    if ($t.Body.terms_line) { Say $t.Body.terms_line }
+    $cont = Ask 'Do you want to continue? (y/n)' 'y'
+    if ($cont -notin @('y', 'Y', 'yes', 'Yes')) { Write-Host "No problem. Nothing was set up. Run the install line again whenever you're ready."; exit 1 }
     $r = Invoke-Api POST '/api/install/email-code' @{ email = $e }
-    if ($r.Status -ne 200) { Fail "could not request a code (HTTP $($r.Status)). Try again in a few minutes." }
-    if ($r.Body.terms_line) { Say $r.Body.terms_line }
-    if ($r.Body.stored_line) { Say $r.Body.stored_line }
-    $cont = Ask 'Continue? (y/n)' 'y'
-    if ($cont -notin @('y', 'Y', 'yes', 'Yes')) { Fail 'No account was created. Run the install command again when you are ready.' }
+    if ($r.Status -eq 429) { Fail 'too many codes were asked for. Wait 15 minutes, then try again.' }
+    if ($r.Status -ne 200) { Fail 'we could not send a code just now. Try again in a few minutes.' }
     $c = if ($EmailCode) { $EmailCode -replace '[^0-9]', '' } else {
       Say "We sent a 6-digit code to $e."
-      (Ask 'Enter the 6-digit code') -replace '[^0-9]', ''
+      (Ask 'Enter the code') -replace '[^0-9]', ''
     }
     $auth.email = $e; $auth.emailCode = $c
   }
   # TEL-1: the quality report is off until the person says yes. Yes and No weigh the same, Enter means No,
-  # and -Yes means No. The answer is sent once, with the registration of this machine.
+  # and -Yes means No. The answer is sent once, with the registration of this computer.
   Say ''
-  Say "$Product can count, on this computer, daily totals to help measure whether $Product works."
-  Say "Never your code, your files or what you type. See $BaseUrl/docs/measure"
-  $qa = Ask 'Send the quality report? (y/n)' 'n'
+  Say "Help improve $Product by sending a daily quality report?"
+  $qa = Ask "It's numbers only. Never your code, your files or what you type. (y/n)" 'n'
   $qualityReport = if ($qa -in @('y', 'Y', 'yes', 'Yes')) { 'on' } else { 'off' }
   $replace = $null
   while ($true) {
@@ -812,76 +816,61 @@ if (-not $key) {
     if ($r.Status -eq 200) { break }
     switch ($r.Status) {
       409 {
-        Say "This account already has $($r.Body.cap) machines:"
+        if (-not $Interactive) { Fail "your account already has the most computers allowed. Remove one at $BaseUrl/account, then run the install line again." }
+        Say ''
+        Say "Your account already has $($r.Body.cap) computers, the most allowed:"
         $list = @($r.Body.devices); $i = 0
-        foreach ($d in $list) { $i++; Say "  $i) $($d.name)  (last seen $($d.last_seen))" }
-        if (-not $Interactive) { Fail 'machine limit reached. Remove one with -RemoveDevice, or run interactively to replace one.' }
-        $n = Ask 'Replace which one? Enter its number (or press Enter to cancel)'
-        if (-not $n) { Fail 'cancelled.' }
-        $idx = [int]$n - 1
-        if ($idx -lt 0 -or $idx -ge $list.Count) { Fail 'no machine with that number.' }
+        foreach ($d in $list) { $i++; Say "  $i) $($d.name), last used $(Format-Day $d.last_seen)" }
+        $n = Ask 'Which one should this computer replace? Type its number, or press Enter to stop'
+        if (-not $n) { Write-Host 'No problem. Nothing was changed.'; exit 1 }
+        $idx = -1; [void][int]::TryParse("$n", [ref]$idx); $idx = $idx - 1
+        if ($idx -lt 0 -or $idx -ge $list.Count) { Fail 'there is no computer with that number. Run the install line again.' }
         $replace = $list[$idx].id
       }
-      401 { Fail 'that code is not valid or has expired. Run the plain install command to get a new code by email.' }
-      403 { Fail 'this account has no active access.' }
-      429 { Fail 'too many attempts. Wait 15 minutes and try again.' }
-      default { Fail "the service could not be reached (HTTP $($r.Status))." }
+      401 { Fail "that code didn't work, or it is too old. Run the install line again for a new one." }
+      403 { Fail "this account can't be used right now. See $BaseUrl/account" }
+      429 {
+        if ($r.Body.error -eq 'signup_limit') { Fail "no more new accounts can be made from this network today. $($r.Body.message)" }
+        Fail 'too many tries. Wait 15 minutes, then try again.'
+      }
+      0 { Fail "we couldn't reach $Product. Check your internet connection and try again." }
+      default { Fail 'something went wrong on our side. Try again in a few minutes.' }
     }
   }
   $key = $r.Body.device_key; $deviceId = $r.Body.device_id
-  if (-not $key) { Fail 'the service returned no key.' }
+  if (-not $key) { Fail 'something went wrong on our side. Try again in a few minutes.' }
   Save-State $key $deviceId $qualityReport
   New-Item -ItemType Directory -Force -Path (Join-Path $StateDir 'state') | Out-Null
   [IO.File]::WriteAllText((Join-Path (Join-Path $StateDir 'state') 'quality'), "$qualityReport`n", $Utf8)
-  if ($r.Body.account_created -eq $true) {
-    Say "Created your free $Product account for $e."
-  }
-  Say "This machine is now connected to your $Product account."
+  Say ''
+  Say "$Tick Your $Product account is ready"
 }
 
-Say ''; Say "Connecting $Product to your coding tools:"
-if (-not (Register-Agents "$BaseUrl/mcp" $key)) { Fail 'no agent could be registered.' }
+if (-not (Register-Agents "$BaseUrl/mcp" $key)) { Fail "$Product couldn't connect to your coding tools. Help: $BaseUrl/docs/install#by-hand" }
 
-# Local profile (INS-10): stays on this machine, never sent to the service.
+# Local profile (INS-10): stays on this computer, never sent to the service. Only the name is asked;
+# a saved preference is kept, and -Prefs replaces it.
 $old = Get-ExistingProfile
 $pName = $old.Name; $pPrefs = $old.Prefs
 if ($PSBoundParameters.ContainsKey('Name') -or $PSBoundParameters.ContainsKey('Prefs')) { $pName = "$Name"; $pPrefs = "$Prefs" }
 elseif ($Interactive) {
-  Say ''; Say 'Optional: tell your coding tools a little about you. This stays on this machine only.'
-  $pName = Ask 'Your name (press Enter to skip)' $pName
-  $pPrefs = Ask 'How you like to work, in one line, for example: direct, no flattery (press Enter to skip)' $pPrefs
+  Say ''
+  $pName = Ask 'Your first name, so your coding tool knows what to call you (press Enter to skip)' $pName
 }
 
 $ins = Invoke-Api GET '/api/install/instructions'
-if ($ins.Status -ne 200) { Fail 'could not fetch the standing instructions.' }
+if ($ins.Status -ne 200) { Fail 'something went wrong on our side. Try again in a few minutes.' }
 $profile = if ($pName -or $pPrefs) { (@(if ($pName) { "Name: $pName" }) + @(if ($pPrefs) { "How they like to work: $pPrefs" })) -join "`n" } else { '(none set)' }
 $block = "$BeginMd`n`n## $Product`n`n$(([string]$ins.Body).TrimEnd())`n`n### $Product user profile`n$profile`n$EndMd`n"
 foreach ($f in $InstructionFiles) { Write-Block $f $BeginMd $EndMd $block }
 Write-RuleFiles $block
-Say "Your coding tools now have $Product's instructions, so they use $Product without being asked."
 Set-GitIgnore
 
-if ($firstInstall) {
-  Say ''; Say "Updates: $Product's rules get new versions from time to time."
-  Say '  auto = always use the newest version (best for most people)'
-  Say '  ask  = keep your current version until you accept a new one'
-  $m = Ask 'Type auto or ask' 'auto'
-  if ($m -ne 'ask') { $m = 'auto' }
-  Invoke-Api POST '/api/install/mode' @{ mode = $m } $key | Out-Null
-  Say "Updates: $m. You can change this at any time at $BaseUrl/account"
-
-  if (-not $NoHooks) {
-    Say ''
-    Say 'Small helpers on this computer suggest the rules that fit what you are doing.'
-    $nh = Ask 'Nothing you type leaves this computer. Turn them on? (y/n)' 'y'
-    if ($nh -in @('n', 'N', 'no', 'No')) { $NoHooks = $true }
-  }
-}
-
+# INS-6: no update mode question (a new account is automatic) and no helpers question; both are on the account page.
 Install-Helpers
 Install-M0tCmd
 
-# BRG-1: tell the service which setup this machine now has (no personal data).
+# BRG-1: tell the service which setup this computer now has (no personal data).
 Invoke-Api POST '/api/update/report' @{ setup = $SetupVersion; os = 'ps1' } $key | Out-Null
 
 if ($Repair) {
@@ -891,8 +880,24 @@ if ($Repair) {
 }
 
 Say ''
-Say 'All done. Next:'
-Say '  1. Close and reopen your coding tools (any that were open).'
-Say "  2. Start a new session in one of them. $Product loads on its own."
-Say '  3. Describe what you want to build, or ask it to look at an existing project.'
-Say "Your machines and settings: $BaseUrl/account"
+if (-not $firstInstall) {
+  Say "$Tick $Product is up to date on this computer."
+  Say "Change any setting later: $BaseUrl/account"
+  exit 0
+}
+
+# INS-17: the Quick start. The first tool found is named; the others follow in brackets.
+$others = if ($found.Count -gt 1) { " (or $(($found | Select-Object -Skip 1) -join ', '))" } else { '' }
+Say "$Product is installed."
+Say ''
+Say 'Quick start'
+Say '  1. Make a new folder for your project.'
+Say "  2. Open that folder in $($found[0])$others."
+Say '     If it was already open, close it and open it again.'
+Say '  3. Type: run GENESIS'
+Say '     Then say what you want to build, in your own words.'
+Say '     Already have a project? Open its folder and type: adopt this project'
+if ($Flags.HelpersCodex) { Say "  4. In Codex, type /hooks once and allow $Product." }
+Say ''
+Say "Step by step: $BaseUrl/docs/first-session"
+Say "Change any setting later: $BaseUrl/account"

@@ -12,7 +12,7 @@
 # It registers the __PRODUCT__ MCP server with each agent it finds (Claude Code, Gemini CLI,
 # Codex CLI) and adds a marked block to each agent's global instruction file. It also registers
 # the server in the settings file of each app it finds (Cursor, Windsurf, VS Code with Copilot),
-# and, with consent, keeps every project's temporary folder out of git on this machine.
+# and keeps every project's temporary folder out of git on this machine (first install).
 # Running it again repairs and updates. --uninstall removes everything it added.
 set -eu
 set -o pipefail 2>/dev/null || true
@@ -32,12 +32,18 @@ END_TOML="# ${PRODUCT}:end"
 STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/$PRODUCT"
 STATE_FILE="$STATE_DIR/device"
 
+HELPERS_CODEX=0; FIRST_INSTALL=0
 CODE=""; ACTION="install"; MODE_ARG=""; REMOVE_ID=""; ASSUME_YES=0; REPAIR=0; NO_HOOKS=0; FROM_UPDATER=0; QMODE=""
 EMAIL_ARG=""; ECODE_ARG=""; PROFILE_NAME_ARG=""; PROFILE_PREFS_ARG=""; PROFILE_SET=0; VERIFY=0
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
-die()  { warn "Error: $*"; exit 1; }
+die()  { warn "Sorry, $*"; exit 1; }
+# INS-17: a tick and a warning sign where the terminal can show them, plain marks where it cannot.
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+  *UTF-8*|*utf-8*|*UTF8*|*utf8*) TICK="✓"; WARN_MARK="⚠" ;;
+  *) TICK="*"; WARN_MARK="!" ;;
+esac
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -73,7 +79,7 @@ if [ "$ACTION" = "print" ]; then
   exit 0
 fi
 
-command -v curl >/dev/null 2>&1 || die "curl is required."
+command -v curl >/dev/null 2>&1 || die "this computer is missing a tool called curl, which the installer needs. Help: $BASE_URL/docs/install"
 
 # Read answers from the terminal even when this script arrives through a pipe.
 TTY=""
@@ -82,7 +88,8 @@ if [ "$REPAIR" != 1 ] && [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null; then 
 ask() { # ask "Question" default -> REPLY
   local q="$1" def="${2:-}"
   if [ "$ASSUME_YES" = 1 ] || [ -z "$TTY" ]; then REPLY="$def"; return; fi
-  if [ -n "$def" ]; then printf '%s [%s]: ' "$q" "$def" > "$TTY"; else printf '%s: ' "$q" > "$TTY"; fi
+  if [ -n "$def" ]; then printf '%s [%s]: ' "$q" "$def" > "$TTY"
+  else case "$q" in *\?) printf '%s ' "$q" > "$TTY" ;; *) printf '%s: ' "$q" > "$TTY" ;; esac; fi
   IFS= read -r REPLY < "$TTY" || REPLY=""
   [ -z "$REPLY" ] && REPLY="$def"
   return 0
@@ -330,18 +337,16 @@ fs.renameSync(tmp, e.M0T_FILE);'
   fi
 }
 
-manual_hint() {
-  warn "    To add it by hand: a server named \"$NAME\" with URL $BASE_URL/mcp and the header"
-  warn "    Authorization: Bearer <key>, where <key> is the DEVICE_KEY line in $STATE_FILE (keep it private)."
+manual_hint() { # INS-11: the steps by hand are on the install page; the key is never printed (INS-9)
+  warn "$WARN_MARK Couldn't connect to $1 automatically. How to fix: $BASE_URL/docs/install#by-hand"
 }
 
 register_app() { # label file entry-json
   local label="$1" file="$2" entry="$3" rc=0
   json_server set "$file" "$NAME" "$entry" || rc=$?
   case "$rc" in
-    0) say "  $label: registered (restart $label to load it)" ;;
-    3) warn "  $label: $file is not plain JSON, so it was left as it is."; manual_hint ;;
-    *) warn "  $label: needs python3 or node to edit $file safely, so it was left as it is."; manual_hint ;;
+    0) say "$TICK Connected to $label" ;;
+    *) manual_hint "$label" ;; # 3: not plain JSON; other: no python3 or node. Either way the file is left as it is.
   esac
   [ "$rc" = 0 ]
 }
@@ -355,9 +360,9 @@ register_apps() { # url key -> 0 if any app was registered
   local ws=0
   if [ -d "$(dirname "$DEVIN_FILE")" ]; then register_app "Windsurf" "$DEVIN_FILE" "{\"serverUrl\": \"$url\", \"headers\": $auth}" >/dev/null && ws=1; fi
   if [ -d "$(dirname "$WINDSURF_FILE")" ]; then register_app "Windsurf" "$WINDSURF_FILE" "{\"serverUrl\": \"$url\", \"headers\": $auth}" >/dev/null && ws=1; fi
-  if [ "$ws" = 1 ]; then say "  Windsurf: registered (restart Windsurf to load it)"; any=0; fi
+  if [ "$ws" = 1 ]; then say "$TICK Connected to Windsurf"; any=0; fi
   if have_vscode; then
-    register_app "VS Code (Copilot)" "$COPILOT_FILE" "{\"type\": \"http\", \"url\": \"$url\", \"headers\": $auth, \"tools\": [\"*\"]}" && any=0
+    register_app "VS Code" "$COPILOT_FILE" "{\"type\": \"http\", \"url\": \"$url\", \"headers\": $auth, \"tools\": [\"*\"]}" && any=0
   fi
   return "$any"
 }
@@ -379,24 +384,16 @@ git_ignore_file() {
   [ -n "$f" ] || f="${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore"
   GIT_IGNORE_FILE="$f"
 }
-setup_git_ignore() {
+setup_git_ignore() { # INS-12: added on first install with no question; a re-run keeps it and never adds a missing one
   git_ignore_file || return 0
   if ! grep -qF "$BEGIN_TOML" "$GIT_IGNORE_FILE" 2>/dev/null; then
-    if [ "$ASSUME_YES" != 1 ] && [ -z "$TTY" ]; then return 0; fi
-    say ""
-    say "Temporary files: in each project, $PRODUCT keeps drafts, notes and test files in one folder"
-    say "called _to_be_deleted. You can delete that folder at any time; nothing important is kept there."
-    say "Git (the tool that saves your project's history) can skip that folder, so these files never"
-    say "go into your history or onto sites such as GitHub."
-    ask "Tell git to skip the _to_be_deleted folder in all your projects? (y/n)" "y"
-    case "$REPLY" in y|Y|yes|Yes) ;; *) return 0 ;; esac
+    [ "$FIRST_INSTALL" = 1 ] || return 0
   fi
   local blk; blk="$(mktemp)"
   printf '%s\n_to_be_deleted/\n%s\n' "$BEGIN_TOML" "$END_TOML" > "$blk"
   ensure_dir "$(dirname "$GIT_IGNORE_FILE")"
   write_block "$GIT_IGNORE_FILE" "$BEGIN_TOML" "$END_TOML" "$blk"
   rm -f "$blk"
-  say "Done: git skips the _to_be_deleted folder in all your projects on this machine."
 }
 
 # --- marked blocks: only text between the markers is ever touched ---
@@ -463,14 +460,14 @@ register_agents() { # url key
   if [ -n "$CLAUDE_BIN" ]; then
     "$CLAUDE_BIN" mcp remove --scope user "$NAME" >/dev/null 2>&1 || true
     if "$CLAUDE_BIN" mcp add --scope user --transport http "$NAME" "$url" --header "Authorization: Bearer $key" >/dev/null 2>&1; then
-      say "  Claude Code: registered"; any=1
-    else warn "  Claude Code: registration failed (run 'claude mcp list' to check)"; fi
+      say "$TICK Connected to Claude Code"; any=1
+    else manual_hint "Claude Code"; fi
   fi
   if [ -n "$GEMINI_BIN" ]; then
     (cd "$HOME" && "$GEMINI_BIN" mcp remove --scope user "$NAME" >/dev/null 2>&1) || true
     if (cd "$HOME" && "$GEMINI_BIN" mcp add --scope user --transport http --trust -H "Authorization: Bearer $key" "$NAME" "$url" >/dev/null 2>&1); then
-      say "  Gemini CLI: registered (Gemini uses it in folders you mark as trusted)"; any=1
-    else warn "  Gemini CLI: registration failed"; fi
+      say "$TICK Connected to Gemini CLI"; any=1
+    else manual_hint "Gemini CLI"; fi
   fi
   if [ -n "$CODEX_BIN" ]; then
     local blk; blk="$(mktemp)"
@@ -478,7 +475,7 @@ register_agents() { # url key
     ensure_dir "$CODEX_DIR"
     write_block "$CODEX_DIR/config.toml" "$BEGIN_TOML" "$END_TOML" "$blk"
     chmod 600 "$CODEX_DIR/config.toml" 2>/dev/null || true
-    rm -f "$blk"; say "  Codex CLI: registered"; any=1
+    rm -f "$blk"; say "$TICK Connected to Codex CLI"; any=1
   fi
   if register_apps "$url" "$key"; then any=1; fi
   [ "$any" = 1 ]
@@ -612,7 +609,10 @@ fs.renameSync(tmp, e.M0T_FILE);'
 hooks_spec() { # hooks_spec <tool> -> the entries m0t adds for that tool, as JSON
   local c
   case "$1" in
-    claude|codex|windsurf)
+    claude) # CTX-13 adds the end-of-turn check, which only Claude Code has in this form
+      printf '{"entries":[{"path":["hooks","UserPromptSubmit"],"item":{"hooks":[{"type":"command","command":"%s","timeout":10}]}},{"path":["hooks","SessionStart"],"item":{"hooks":[{"type":"command","command":"%s","timeout":10}]}},{"path":["hooks","Stop"],"item":{"hooks":[{"type":"command","command":"%s","timeout":10}]}}]}' \
+        "$(hook_cmd "$1" prompt)" "$(hook_cmd "$1" start)" "$(hook_cmd "$1" stop)" ;;
+    codex|windsurf)
       printf '{"entries":[{"path":["hooks","UserPromptSubmit"],"item":{"hooks":[{"type":"command","command":"%s","timeout":10}]}},{"path":["hooks","SessionStart"],"item":{"hooks":[{"type":"command","command":"%s","timeout":10}]}}]}' \
         "$(hook_cmd "$1" prompt)" "$(hook_cmd "$1" start)" ;;
     gemini)
@@ -677,7 +677,7 @@ if [ "$1" = "m0t" ]; then
     V="$(cat "$D/payload/current" 2>/dev/null)"
     [ -n "$V" ] && [ -f "$D/payload/$V/install.sh" ] && inst="$D/payload/$V/install.sh"
   fi
-  if [ -z "$inst" ]; then echo "Error: installer not found" >&2; exit 1; fi
+  if [ -z "$inst" ]; then echo "Sorry, the m0t setup on this computer is incomplete. Run the install line again." >&2; exit 1; fi
   case "$cmd" in
     status) exec bash "$inst" --status "$@" ;;
     update) exec bash "$inst" --update "$@" ;;
@@ -730,6 +730,7 @@ setup_helpers() { # -> prints one plain line about the helpers
   if [ "$NO_HOOKS" = 1 ] || [ -f "$STATE_DIR/no-hooks" ]; then
     remove_helpers; : > "$STATE_DIR/no-hooks"
     say "Helpers: off on this computer (you chose --no-hooks)."
+    HELPERS_CODEX=0
     return 0
   fi
   write_launcher
@@ -739,29 +740,23 @@ setup_helpers() { # -> prints one plain line about the helpers
     rc=0; json_hooks set "$f" "$(hooks_spec "$t")" || rc=$?
     case "$rc" in
       0) done="$done,$t" ;;
-      3) warn "  $f is not plain JSON, so the $PRODUCT helper was not added there." ;;
-      *) warn "  needs python3 or node to edit $f safely, so the $PRODUCT helper was not added there." ;;
+      *) warn "$WARN_MARK Couldn't add the helpers to $(tool_label "$t") automatically. How to fix: $BASE_URL/docs/install#by-hand" ;;
     esac
   done <<EOF_TARGETS
 $(helper_targets)
 EOF_TARGETS
   printf '%s\n' "${done#,}" > "$STATE_DIR/hooks-registered"
   if [ "$REPAIR" != 1 ] && [ "$FROM_UPDATER" != 1 ]; then
-    say ""
-    say "Helpers: $PRODUCT also adds small helpers to your coding tools. When you send a message, they add"
-    say "the numbers of the rules that fit what you are doing, so your coding tool reads the right ones."
-    say "Nothing you type leaves this computer. They update themselves. To turn them off, run this line"
-    say "again with --no-hooks, or use the setting on $BASE_URL/account"
-    say "When they check for updates they send: the setup version, the system, the helper version, the result of the last update, the tools that have helpers, and four daily counts (messages seen, messages that got a suggestion, rules suggested, summaries)."
-    say "Nothing you type is sent. The list is at $BASE_URL/docs/measure"
-    say "Only if you said yes to the quality report: fixed daily counts of what happens in your sessions, never any text. Run $PRODUCT status --report to see exactly what would be sent."
-    case ",$done," in *,codex,*) say "Codex asks you once to allow the helper: type /hooks in Codex and trust the $PRODUCT entry." ;; esac
+    HELPERS_CODEX=0; case ",$done," in *,codex,*) HELPERS_CODEX=1 ;; esac
     M0T_NO_REPAIR=1 /bin/sh "$STATE_DIR/update.sh" "$STATE_DIR" --now >/dev/null 2>&1 < /dev/null || true
+    # UPD-13: one plain line; what they send and how to turn them off are on the account page and docs/measure.
     if [ -f "$STATE_DIR/payload/current" ]; then
       cur="$(cat "$STATE_DIR/payload/current")"
       [ -f "$STATE_DIR/payload/$cur/install.sh" ] && cp -f "$STATE_DIR/payload/$cur/install.sh" "$STATE_DIR/install.sh" 2>/dev/null || true
-      say "Helpers: installed (version $cur)."
-    else say "Helpers: they finish setting up the next time you start your coding tool."; fi
+      say "$TICK Helpers added: they suggest the right rules as you work. Nothing you type leaves this computer."
+    else
+      say "$TICK Helpers added: they finish setting up the next time you start your coding tool. Nothing you type leaves this computer."
+    fi
   fi
 }
 
@@ -770,6 +765,10 @@ write_rule_files() { # CTX-7: the apps whose rule files are on disk get the same
   { [ -d "$(dirname "$DEVIN_FILE")" ] || [ -d "$(dirname "$WINDSURF_FILE")" ] || [ -d "$HOME/.devin" ]; } && write_block "$WINDSURF_RULES" "$BEGIN_MD" "$END_MD" "$blk"
   have_vscode && write_block "$COPILOT_RULES" "$BEGIN_MD" "$END_MD" "$blk"
   return 0
+}
+
+tool_label() { # helper target -> the name people know
+  case "$1" in claude) echo "Claude Code" ;; gemini) echo "Gemini CLI" ;; codex) echo "Codex CLI" ;; cursor) echo "Cursor" ;; windsurf) echo "Windsurf" ;; copilot) echo "VS Code" ;; *) echo "$1" ;; esac
 }
 
 any_app() { [ -d "$HOME/.cursor" ] || [ -d "$(dirname "$DEVIN_FILE")" ] || [ -d "$(dirname "$WINDSURF_FILE")" ] || have_vscode; }
@@ -784,14 +783,18 @@ found_tools() {
   printf '%s' "${l#, }"
 }
 
-print_devices() { printf '%s\n' "$HTTP_BODY" | sed -n 's/^device=//p' | awk -F'\t' '{printf "  %d) %s  (last seen %s)\n", NR, $2, $3}'; }
+# A plain date for people: 2026-11-02T10:00:00Z -> 2 Nov 2026.
+print_devices() { printf '%s\n' "$HTTP_BODY" | sed -n 's/^device=//p' | awk -F'\t' -v me="${1:-}" '
+  BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mo, " ") }
+  { d = $3; if (d ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) d = (substr(d, 9, 2) + 0) " " mo[substr(d, 6, 2) + 0] " " substr(d, 1, 4); else d = "never"
+    printf "  %d) %s, last used %s%s\n", NR, $2, d, ($1 == me ? " (this one)" : "") }'; }
 device_id_at() { printf '%s\n' "$HTTP_BODY" | sed -n 's/^device=//p' | awk -F'\t' -v n="$1" 'NR==n{print $1}'; }
 
 # --- actions that need an existing install ---
 load_state
 case "$ACTION" in
   status|mode|remove|update)
-    [ -n "$DEVICE_KEY" ] || die "this machine is not installed. Run the install command first."
+    [ -n "$DEVICE_KEY" ] || die "$PRODUCT is not set up on this computer yet. Run the install line first."
     case "$ACTION" in
       status)
         if [ -n "$QMODE" ]; then # TEL-4: the updater builds both, so the bytes shown are the bytes sent
@@ -805,7 +808,7 @@ case "$ACTION" in
           exit 0
         fi
         api GET /api/install/me "" "$DEVICE_KEY"
-        [ "$HTTP_STATUS" = 200 ] || die "access denied: the account may have ended, or this machine was removed."
+        [ "$HTTP_STATUS" = 200 ] || die "$PRODUCT did not accept this computer. The account may have ended, or this computer was removed. See $BASE_URL/account"
 
         ACCT_EMAIL="$(field email)"
         [ -n "$ACCT_EMAIL" ] || ACCT_EMAIL="none"
@@ -844,19 +847,18 @@ case "$ACTION" in
         say "  Helper version:    $HELP_LINE"
         say "  Service:           reached in ${ms} ms"
         say "  Update mode:       $(field update_mode)"
-        say "Machines ($(printf '%s\n' "$HTTP_BODY" | grep -c '^device=') of $(field machine_cap)):"; print_devices
-        printf '%s\n' "$HTTP_BODY" | sed -n 's/^device=//p' | awk -F'\t' -v me="$(field this_device)" '$1==me{print "  (this machine: " $2 ")"}'
+        say "Computers ($(printf '%s\n' "$HTTP_BODY" | grep -c '^device=') of $(field machine_cap)):"; print_devices "$(field this_device)"
         ;;
       mode)
         case "$MODE_ARG" in auto|ask) ;; *) die "--mode takes auto or ask" ;; esac
         api POST /api/install/mode "{\"mode\":\"$MODE_ARG\"}" "$DEVICE_KEY"
-        [ "$HTTP_STATUS" = 200 ] || die "could not change the update mode."
+        [ "$HTTP_STATUS" = 200 ] || die "the update mode could not be changed. Try again in a few minutes."
         say "Update mode is now: $MODE_ARG"
         ;;
       remove)
         api POST /api/install/remove-device "{\"deviceId\":$(json_str "$REMOVE_ID")}" "$DEVICE_KEY"
-        [ "$HTTP_STATUS" = 200 ] || die "no such machine on this account."
-        say "Machine removed."
+        [ "$HTTP_STATUS" = 200 ] || die "this account has no computer with that number."
+        say "Computer removed."
         ;;
       update)
         cur="$(cat "$STATE_DIR/payload/current" 2>/dev/null || true)"
@@ -876,7 +878,7 @@ case "$ACTION" in
     esac
     exit 0 ;;
   uninstall)
-    say "Removing $PRODUCT from this machine..."
+    say "Removing $PRODUCT from this computer..."
     DIRS_CREATED=""
     if [ -f "$STATE_DIR/dirs-created" ]; then
       DIRS_CREATED="$(awk '{ print length($0), $0 }' "$STATE_DIR/dirs-created" | sort -rn | cut -d' ' -f2-)"
@@ -914,58 +916,60 @@ esac
 if [ "$REPAIR" = 1 ] && [ -z "$DEVICE_KEY" ]; then
   die "this computer is not set up for $PRODUCT yet, so there is nothing to repair. To set it up, run the install line from $BASE_URL/account"
 fi
-if [ "$REPAIR" = 1 ]; then say "Updating the $PRODUCT setup on this computer"; else say "Installing $PRODUCT from $BASE_URL"; fi
-[ -n "$CLAUDE_BIN$GEMINI_BIN$CODEX_BIN" ] || any_app || die "no supported agent or app found. Install one of Claude Code, Gemini CLI, Codex CLI, Cursor, Windsurf or VS Code first, then run this again."
-say "Coding tools found on this machine: $(found_tools)"
+if [ "$REPAIR" = 1 ]; then say "Updating the $PRODUCT setup on this computer"; else say "Installing $PRODUCT"; fi
+[ -n "$CLAUDE_BIN$GEMINI_BIN$CODEX_BIN" ] || any_app || die "$PRODUCT works inside a coding tool, and none was found on this computer. Install one first (Claude Code is the easiest), then run the install line again. Help: $BASE_URL/docs/install"
+say "Found on this computer: $(found_tools)"
 
 FIRST_INSTALL=1
 if [ -n "$DEVICE_KEY" ]; then
   api GET /api/install/me "" "$DEVICE_KEY"
-  if [ "$HTTP_STATUS" = 200 ]; then FIRST_INSTALL=0; say "This machine is already installed. Repairing and updating."
-  elif [ "$REPAIR" = 1 ]; then die "the $PRODUCT service did not accept this computer (HTTP $HTTP_STATUS). The account may have ended, or this computer was removed. See $BASE_URL/account"
+  if [ "$HTTP_STATUS" = 200 ]; then FIRST_INSTALL=0; say "$PRODUCT is already set up here. Checking it and bringing it up to date."
+  elif [ "$REPAIR" = 1 ]; then die "$PRODUCT did not accept this computer. The account may have ended, or this computer was removed. See $BASE_URL/account"
   else
-    [ "$HTTP_STATUS" = 401 ] && say "This computer is no longer connected to your $PRODUCT account. It may have been removed, for example after months without use. To connect it again, you need a new code."
+    [ "$HTTP_STATUS" = 401 ] && say "This computer was disconnected from your $PRODUCT account, for example after months without use. Let's connect it again."
     DEVICE_KEY=""; DEVICE_ID=""
   fi
 fi
 
 if [ -z "$DEVICE_KEY" ]; then
-  HOST_NAME="$(hostname 2>/dev/null || echo machine)"
+  HOST_NAME="$(hostname 2>/dev/null || echo computer)"
   AUTH_JSON=""
   if [ -n "$CODE" ]; then
     AUTH_JSON="\"code\":$(json_str "$CODE")"
   else
+    say ""
     EMAIL="$EMAIL_ARG"
-    [ -n "$EMAIL" ] || { ask "Email address of your $PRODUCT account"; EMAIL="$REPLY"; }
-    [ -n "$EMAIL" ] || die "an email address is needed (or use the install command with --code from your welcome email)."
-    api POST /api/install/email-code "{\"email\":$(json_str "$EMAIL")}"
-    [ "$HTTP_STATUS" = 200 ] || die "could not request a code (HTTP $HTTP_STATUS). Try again in a few minutes."
-
+    [ -n "$EMAIL" ] || { ask "What email address would you like to use for $PRODUCT?" ""; EMAIL="$REPLY"; }
+    [ -n "$EMAIL" ] || die "an email address is needed to continue."
+    # INS-14: the terms line and the question come before the code is sent; saying no sends nothing.
+    api GET /api/install/terms
+    [ "$HTTP_STATUS" = 200 ] || die "we couldn't reach $PRODUCT. Check your internet connection and try again."
     TERMS_LINE="$(field terms_line)"
-    STORED_LINE="$(field stored_line)"
     [ -n "$TERMS_LINE" ] && say "$TERMS_LINE"
-    [ -n "$STORED_LINE" ] && say "$STORED_LINE"
-
-    ask "Continue? (y/n)" "y"
+    ask "Do you want to continue? (y/n)" "y"
     case "$REPLY" in
       y|Y|yes|Yes) ;;
-      *) die "No account was created. Run the install command again when you are ready." ;;
+      *) warn "No problem. Nothing was set up. Run the install line again whenever you're ready."; exit 1 ;;
     esac
-
+    api POST /api/install/email-code "{\"email\":$(json_str "$EMAIL")}"
+    case "$HTTP_STATUS" in
+      200) ;;
+      429) die "too many codes were asked for. Wait 15 minutes, then try again." ;;
+      *) die "we could not send a code just now. Try again in a few minutes." ;;
+    esac
     if [ -n "$ECODE_ARG" ]; then
       ECODE="$(printf '%s' "$ECODE_ARG" | tr -dc '0-9')"
     else
       say "We sent a 6-digit code to $EMAIL."
-      ask "Enter the 6-digit code"; ECODE="$(printf '%s' "$REPLY" | tr -dc '0-9')"
+      ask "Enter the code"; ECODE="$(printf '%s' "$REPLY" | tr -dc '0-9')"
     fi
     AUTH_JSON="\"email\":$(json_str "$EMAIL"),\"emailCode\":$(json_str "$ECODE")"
   fi
   # TEL-1: the quality report is off until the person says yes. Yes and No weigh the same, Enter means No,
-  # and --yes means No. The answer is sent once, with the registration of this machine.
+  # and --yes means No. The answer is sent once, with the registration of this computer.
   say ""
-  say "$PRODUCT can count, on this computer, daily totals to help measure whether $PRODUCT works."
-  say "Never your code, your files or what you type. See $BASE_URL/docs/measure"
-  ask "Send the quality report? (y/n)" "n"
+  say "Help improve $PRODUCT by sending a daily quality report?"
+  ask "It's numbers only. Never your code, your files or what you type. (y/n)" "n"
   case "$REPLY" in
     y|Y|yes|Yes) QUALITY_REPORT="on"; QR_JSON=true ;;
     *) QUALITY_REPORT="off"; QR_JSON=false ;;
@@ -977,44 +981,44 @@ if [ -z "$DEVICE_KEY" ]; then
     case "$HTTP_STATUS" in
       200) break ;;
       409)
-        say "This account already has $(field cap) machines:"; print_devices
-        [ "$ASSUME_YES" = 1 ] || [ -z "$TTY" ] && die "machine limit reached. Remove one with --remove-device, or run interactively to replace one."
-        ask "Replace which one? Enter its number (or press Enter to cancel)"
-        [ -n "$REPLY" ] || die "cancelled."
-        REPLACE="$(device_id_at "$REPLY")"; [ -n "$REPLACE" ] || die "no machine with that number." ;;
-      401) die "that code is not valid or has expired. Run the plain install command to get a new code by email." ;;
-      403) die "this account has no active access." ;;
-      429) die "too many attempts. Wait 15 minutes and try again." ;;
-      *) die "the service could not be reached (HTTP $HTTP_STATUS)." ;;
+        [ "$ASSUME_YES" = 1 ] || [ -z "$TTY" ] && die "your account already has the most computers allowed. Remove one at $BASE_URL/account, then run the install line again."
+        say ""
+        say "Your account already has $(field cap) computers, the most allowed:"; print_devices
+        ask "Which one should this computer replace? Type its number, or press Enter to stop"
+        [ -n "$REPLY" ] || { warn "No problem. Nothing was changed."; exit 1; }
+        REPLACE="$(device_id_at "$REPLY")"; [ -n "$REPLACE" ] || die "there is no computer with that number. Run the install line again." ;;
+      401) die "that code didn't work, or it is too old. Run the install line again for a new one." ;;
+      403) die "this account can't be used right now. See $BASE_URL/account" ;;
+      429)
+        [ "$(field error)" = signup_limit ] && die "no more new accounts can be made from this network today. $(field message)"
+        die "too many tries. Wait 15 minutes, then try again." ;;
+      000) die "we couldn't reach $PRODUCT. Check your internet connection and try again." ;;
+      *) die "something went wrong on our side. Try again in a few minutes." ;;
     esac
   done
   DEVICE_KEY="$(field device_key)"; DEVICE_ID="$(field device_id)"
-  [ -n "$DEVICE_KEY" ] || die "the service returned no key."
-  ACCOUNT_CREATED="$(field account_created)"
+  [ -n "$DEVICE_KEY" ] || die "something went wrong on our side. Try again in a few minutes."
   save_state
   (umask 077; mkdir -p "$STATE_DIR/state" && printf '%s\n' "$QUALITY_REPORT" > "$STATE_DIR/state/quality")
-  if [ "$ACCOUNT_CREATED" = "true" ]; then
-    say "Created your free $PRODUCT account for $EMAIL."
-  fi
-  say "This machine is now connected to your $PRODUCT account."
+  say ""
+  say "$TICK Your $PRODUCT account is ready"
 fi
 
 MCP_URL="$BASE_URL/mcp"
-say ""; say "Connecting $PRODUCT to your coding tools:"
-register_agents "$MCP_URL" "$DEVICE_KEY" || die "no agent could be registered."
+register_agents "$MCP_URL" "$DEVICE_KEY" || die "$PRODUCT couldn't connect to your coding tools. Help: $BASE_URL/docs/install#by-hand"
 
-# Local profile (INS-10): stays on this machine, never sent to the service.
+# Local profile (INS-10): stays on this computer, never sent to the service. Only the name is asked;
+# a saved preference is kept, and --prefs replaces it.
 OLD="$(existing_profile || true)"; P_NAME="${OLD%%|*}"; P_PREFS="${OLD#*|}"; [ "$OLD" = "" ] && P_PREFS=""
 if [ "$PROFILE_SET" = 1 ]; then P_NAME="$PROFILE_NAME_ARG"; P_PREFS="$PROFILE_PREFS_ARG"
 elif [ -n "$TTY" ] && [ "$ASSUME_YES" != 1 ]; then
-  say ""; say "Optional: tell your coding tools a little about you. This stays on this machine only."
-  ask "Your name (press Enter to skip)" "$P_NAME"; P_NAME="$REPLY"
-  ask "How you like to work, in one line, for example: direct, no flattery (press Enter to skip)" "$P_PREFS"; P_PREFS="$REPLY"
+  say ""
+  ask "Your first name, so your coding tool knows what to call you (press Enter to skip)" "$P_NAME"; P_NAME="$REPLY"
 fi
 
 INS="$(mktemp)"; BLK="$(mktemp)"
 api GET /api/install/instructions
-[ "$HTTP_STATUS" = 200 ] || die "could not fetch the standing instructions."
+[ "$HTTP_STATUS" = 200 ] || die "something went wrong on our side. Try again in a few minutes."
 printf '%s\n' "$HTTP_BODY" > "$INS"
 build_md_block "$BLK" "$P_NAME" "$P_PREFS" "$INS"
 [ -n "$CLAUDE_BIN" ] && write_block "$HOME/.claude/CLAUDE.md" "$BEGIN_MD" "$END_MD" "$BLK"
@@ -1022,33 +1026,13 @@ build_md_block "$BLK" "$P_NAME" "$P_PREFS" "$INS"
 [ -n "$CODEX_BIN" ] && write_block "$CODEX_DIR/AGENTS.md" "$BEGIN_MD" "$END_MD" "$BLK"
 write_rule_files "$BLK"
 rm -f "$INS" "$BLK"
-say "Your coding tools now have $PRODUCT's instructions, so they use $PRODUCT without being asked."
 setup_git_ignore
 
-if [ "$FIRST_INSTALL" = 1 ]; then
-  say ""; say "Updates: $PRODUCT's rules get new versions from time to time."
-  say "  auto = always use the newest version (best for most people)"
-  say "  ask  = keep your current version until you accept a new one"
-  ask "Type auto or ask" "auto"
-  case "$REPLY" in ask) M=ask ;; *) M=auto ;; esac
-  api POST /api/install/mode "{\"mode\":\"$M\"}" "$DEVICE_KEY"
-  say "Updates: $M. You can change this at any time at $BASE_URL/account"
-
-  if [ "$NO_HOOKS" != 1 ]; then
-    say ""
-    say "Small helpers on this computer suggest the rules that fit what you are doing."
-    ask "Nothing you type leaves this computer. Turn them on? (y/n)" "y"
-    case "$REPLY" in
-      n|N|no|No) NO_HOOKS=1 ;;
-      *) NO_HOOKS=0 ;;
-    esac
-  fi
-fi
-
+# INS-6: no update mode question (a new account is automatic) and no helpers question; both are on the account page.
 setup_helpers
 install_m0t_cmd
 
-# BRG-1: tell the service which setup this machine now has (no personal data).
+# BRG-1: tell the service which setup this computer now has (no personal data).
 api POST /api/update/report "{\"setup\":$SETUP_VERSION,\"os\":\"sh\"}" "$DEVICE_KEY"
 
 if [ "$REPAIR" = 1 ]; then
@@ -1058,8 +1042,26 @@ if [ "$REPAIR" = 1 ]; then
 fi
 
 say ""
-say "All done. Next:"
-say "  1. Close and reopen your coding tools (any that were open)."
-say "  2. Start a new session in one of them. $PRODUCT loads on its own."
-say "  3. Describe what you want to build, or ask it to look at an existing project."
-say "Your machines and settings: $BASE_URL/account"
+if [ "$FIRST_INSTALL" != 1 ]; then
+  say "$TICK $PRODUCT is up to date on this computer."
+  say "Change any setting later: $BASE_URL/account"
+  exit 0
+fi
+
+# INS-17: the Quick start. The first tool found is named; the others follow in brackets.
+TOOLS_FOUND="$(found_tools)"
+FIRST_TOOL="${TOOLS_FOUND%%, *}"
+OTHER_TOOLS=""; [ "$TOOLS_FOUND" != "$FIRST_TOOL" ] && OTHER_TOOLS=" (or ${TOOLS_FOUND#*, })"
+say "$PRODUCT is installed."
+say ""
+say "Quick start"
+say "  1. Make a new folder for your project."
+say "  2. Open that folder in $FIRST_TOOL$OTHER_TOOLS."
+say "     If it was already open, close it and open it again."
+say "  3. Type: run GENESIS"
+say "     Then say what you want to build, in your own words."
+say "     Already have a project? Open its folder and type: adopt this project"
+[ "$HELPERS_CODEX" = 1 ] && say "  4. In Codex, type /hooks once and allow $PRODUCT."
+say ""
+say "Step by step: $BASE_URL/docs/first-session"
+say "Change any setting later: $BASE_URL/account"

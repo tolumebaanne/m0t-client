@@ -13,6 +13,7 @@ $D = Split-Path -Parent (Split-Path -Parent $Here)
 $Reload = "This session was summarized. Call the $P kernel tool again now, then reload the chapters it names for the current work."
 $Feedback = "Before the first task, ask the user this one question and record the answer with the feedback tool."
 $Active = "$P is active for this user. Call the $P kernel tool before any project work, and follow it."
+$Unchecked = "Code changed in this turn, and no test ran after the last change. Check each part that the change touches: run the tests, or show other evidence that it works. If the work is not finished, or there is nothing to check, say so in one line."
 $Intro = "These $P verses apply. Read them with the $P verse tool before acting:"
 
 function Get-JStr([string]$s, [string]$key) { # the first string value of "key" anywhere in the JSON, as hook.sh reads it
@@ -208,6 +209,34 @@ function Start-Updater { # UPD-6: at most once per check interval, detached, nev
   if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) { Start-Process -FilePath $exe -ArgumentList $args_ -WindowStyle Hidden | Out-Null }
   else { Start-Process -FilePath $exe -ArgumentList $args_ | Out-Null }
 }
+# CTX-13: the same rules as stop_awk in hook.sh. Nothing from the session record is kept.
+function Test-Unchecked([string]$path) {
+  $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+  try {
+    if ($fs.Length -gt 3000000) { [void]$fs.Seek(-3000000, 'End') }
+    $rd = New-Object IO.StreamReader($fs)
+    $dirty = $false
+    while ($null -ne ($l = $rd.ReadLine())) {
+      if ($l.Contains('"type":"user"') -and -not $l.Contains('"tool_result"') -and -not $l.Contains('"isMeta":true')) { $dirty = $false; continue }
+      if (-not $l.Contains('"type":"tool_use"')) { continue }
+      if ($l -cmatch '"name":"(Edit|MultiEdit|Write|NotebookEdit)"') {
+        $f = Get-JStr $l 'file_path'; if (-not $f) { $f = Get-JStr $l 'notebook_path' }
+        if ($f -match '\.(ts|tsx|js|jsx|mjs|cjs|py|ipynb|rb|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|php|vue|svelte|astro|html|css|scss|sql|sh|ps1|dart|ex|exs|lua|r|scala)$') { $dirty = $true }
+        continue
+      }
+      if ($l -cmatch '"name":"[^"]*([Bb]rowser|[Pp]review|[Ss]creenshot|[Pp]laywright|[Cc]hrome)[^"]*"') { $dirty = $false; continue }
+      if ($dirty -and $l -cmatch '"name":"(Bash|PowerShell)"') {
+        $c = (Get-JStr ($l.Replace('\n', ' ; ')) 'command').ToLowerInvariant()
+        foreach ($g in ($c -split '&&|\|\||;|\|')) {
+          $g = $g.TrimStart(' ', "`t", '(')
+          if ($g -match '^(cat|sed|awk|ls|grep|rg|head|tail|less|echo|printf|git|cp|mv|rm|find|wc|cd|mkdir|touch|chmod|diff|export|get-content|select-string)( |$)') { continue }
+          if ($g -match '^(curl|wget|invoke-webrequest|invoke-restmethod) ' -or $g -match '(^|[^a-z])(tests?|check|e2e|verify|specs?|pytest|vitest|jest|mocha|rspec|phpunit|playwright|cypress|ctest|nox|tox)([^a-z]|$)') { $dirty = $false; break }
+        }
+      }
+    }
+    return $dirty
+  } finally { $fs.Dispose() }
+}
 function Test-Self {
   $t = Join-Path ([IO.Path]::GetTempPath()) ("$P-selftest-" + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $t | Out-Null
@@ -265,6 +294,11 @@ try {
         try { Add-Q $q; Add-QProject $cwd } catch { }
       }
       Write-Out $lines
+    }
+    'stop' { # CTX-13: at most once in a turn, and never while background work is running
+      if ($in -match '"stop_hook_active"\s*:\s*true' -or $in -match '"background_tasks"\s*:\s*\[\s*\{') { exit 0 }
+      $tp = Get-JStr $in 'transcript_path'
+      if ($tp -and (Test-Path -LiteralPath $tp -PathType Leaf) -and (Test-Unchecked $tp)) { [Console]::Out.WriteLine('{"decision":"block","reason":"' + $Unchecked + '"}') }
     }
     'tool' { # Cursor and Copilot: at most once every 5 minutes, and only when the best match changes
       try {
