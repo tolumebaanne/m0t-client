@@ -6,6 +6,12 @@ Compare the files on your computer with this list to check that they are the one
 
 | Version | Date | What changed | Security fix | File | SHA-256 |
 |---|---|---|---|---|---|
+| 2026.12.4.2 | 2026-12-04 | The m0t update command now brings the whole setup up to date at once. | no | hook.ps1 | d20234bfdd5533764af4872f0a78ba786389932a5b923bfb443c41cb23687d93 |
+| 2026.12.4.2 | 2026-12-04 | The m0t update command now brings the whole setup up to date at once. | no | hook.sh | 7bbb2bc1fedd88aca60388efa14dd4f81f6bad22276ceb82adff7ce38c6665ed |
+| 2026.12.4.2 | 2026-12-04 | The m0t update command now brings the whole setup up to date at once. | no | install.ps1 | 024551499371f907f486fa778726f5d0e8756e5e666e235fd7e3b531a996fb51 |
+| 2026.12.4.2 | 2026-12-04 | The m0t update command now brings the whole setup up to date at once. | no | install.sh | ef88f1f70481bfa60ae5576644847db412105ec2213602e99d2e8ae1cad889f9 |
+| 2026.12.4.2 | 2026-12-04 | The m0t update command now brings the whole setup up to date at once. | no | update.ps1 | 0cb69030124855622c8538f8c2b3f17bf29d631220e987d3686e93859888f124 |
+| 2026.12.4.2 | 2026-12-04 | The m0t update command now brings the whole setup up to date at once. | no | update.sh | bbf4d6ab3db297fcfee47adc0107a0626b3797e7edc85dde508f39595dcf772a |
 | 2026.12.4.1 | 2026-12-04 | m0t now checks, at the end of a turn that changed code, that the code was tested. If it was not, your agent is sent back once to test it. Works in tools that support it. | no | hook.ps1 | d20234bfdd5533764af4872f0a78ba786389932a5b923bfb443c41cb23687d93 |
 | 2026.12.4.1 | 2026-12-04 | m0t now checks, at the end of a turn that changed code, that the code was tested. If it was not, your agent is sent back once to test it. Works in tools that support it. | no | hook.sh | 7bbb2bc1fedd88aca60388efa14dd4f81f6bad22276ceb82adff7ce38c6665ed |
 | 2026.12.4.1 | 2026-12-04 | m0t now checks, at the end of a turn that changed code, that the code was tested. If it was not, your agent is sent back once to test it. Works in tools that support it. | no | install.ps1 | dfad7611bea13c913bf6ec751fd2a366af11b9b4b80f63de1781d91da6d17dc5 |

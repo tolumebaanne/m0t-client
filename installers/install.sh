@@ -698,8 +698,12 @@ M0T_UPDATE_SH_EOF
   mv "$STATE_DIR/update.sh.$$" "$STATE_DIR/update.sh"
   write_keys
   if [ -r "$0" ] && [ "$0" != "bash" ] && [ "$0" != "-bash" ] && [ "$0" != "sh" ]; then
-    cp -f "$0" "$STATE_DIR/install.sh" 2>/dev/null || true
+    keep_installer "$0"
   fi
+}
+
+keep_installer() { # a rename, never a write in place: `m0t update` runs from this file while the repair renews it
+  { cp -f "$1" "$STATE_DIR/install.sh.$$" && mv -f "$STATE_DIR/install.sh.$$" "$STATE_DIR/install.sh"; } 2>/dev/null || true
 }
 
 pem_file() { # pem_file <base64 key> <file>: written to a temporary name, then renamed
@@ -752,7 +756,7 @@ EOF_TARGETS
     # UPD-13: one plain line; what they send and how to turn them off are on the account page and docs/measure.
     if [ -f "$STATE_DIR/payload/current" ]; then
       cur="$(cat "$STATE_DIR/payload/current")"
-      [ -f "$STATE_DIR/payload/$cur/install.sh" ] && cp -f "$STATE_DIR/payload/$cur/install.sh" "$STATE_DIR/install.sh" 2>/dev/null || true
+      [ -f "$STATE_DIR/payload/$cur/install.sh" ] && keep_installer "$STATE_DIR/payload/$cur/install.sh"
       say "$TICK Helpers added: they suggest the right rules as you work. Nothing you type leaves this computer."
     else
       say "$TICK Helpers added: they finish setting up the next time you start your coding tool. Nothing you type leaves this computer."
@@ -865,8 +869,8 @@ case "$ACTION" in
         case "$cur" in ''|*[!0-9A-Za-z.-]*) cur="" ;; esac
         u="$STATE_DIR/update.sh"
         [ -n "$cur" ] && [ -f "$STATE_DIR/payload/$cur/update.sh" ] && u="$STATE_DIR/payload/$cur/update.sh"
-        if [ -f "$u" ]; then
-          M0T_NO_REPAIR=1 /bin/sh "$u" "$STATE_DIR" --now >/dev/null 2>&1 || true
+        if [ -f "$u" ]; then # UPD-8: a switch made here is repaired like any other
+          /bin/sh "$u" "$STATE_DIR" --now >/dev/null 2>&1 || true
         fi
         V="$(cat "$STATE_DIR/payload/current" 2>/dev/null || true)"
         if [ -n "$V" ]; then

@@ -701,10 +701,8 @@ if ($Status -or $Mode -or $RemoveDevice -or $Update) {
     if ($curV -notmatch '^[0-9A-Za-z.\-]+$') { $curV = '' }
     $curUpd = if ($curV) { Join-Path (Join-Path (Join-Path $StateDir 'payload') $curV) 'update.ps1' } else { '' }
     $u = if ($curUpd -and (Test-Path $curUpd)) { $curUpd } else { Join-Path $StateDir 'update.ps1' }
-    if (Test-Path $u) {
-      $env:M0T_NO_REPAIR = '1'
+    if (Test-Path $u) { # UPD-8: a switch made here is repaired like any other
       try { & ((Get-Process -Id $PID).Path) -NoProfile -ExecutionPolicy Bypass -File $u $StateDir -Now *> $null } catch { }
-      Remove-Item Env:\M0T_NO_REPAIR -ErrorAction SilentlyContinue
     }
     $cur = Join-Path (Join-Path $StateDir 'payload') 'current'
     if (Test-Path $cur) { Say "Helper version: $([IO.File]::ReadAllText($cur).Trim())" }
